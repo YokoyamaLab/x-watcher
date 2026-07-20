@@ -214,7 +214,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--api-key", default=None, help="API key (overrides API_KEY env var)"
     )
-parser.add_argument(
+    parser.add_argument(
         "--run-id", default=None, help="Resume a previous run by its ID"
     )
     parser.add_argument(
