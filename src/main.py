@@ -206,8 +206,6 @@ async def main(args):
     print(f"\nDone. {tweet_count} tweets → {tweets_path}")
 
     # display total tweets, maxdate, mindate
-    tweets_path = f"output/run_{run_id}/tweets.jsonl"
-
     df = pd.read_json(tweets_path, lines=True)
     df["createdAt"] = pd.to_datetime(df["createdAt"], format="%a %b %d %H:%M:%S %z %Y")
 
