@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pydantic import BaseModel, Field
 from typing import List, Optional
 
@@ -40,3 +40,8 @@ class PageRecord(BaseModel):
     msg: str
     tweet_count: int
     fetched_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    user_id: Optional[str] = None
+    include_replies: bool = False
+    max_pages: Optional[int] = None
+    until_date: Optional[date] = None
+    ignore_credit_check: bool = False
