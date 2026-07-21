@@ -8,6 +8,7 @@ from typing import AsyncGenerator, Optional
 from urllib.parse import urljoin
 
 import httpx
+import pandas as pd
 from dotenv import load_dotenv
 
 from src.schema.api import MyInfo, PageRecord, Response, TweetTimelineParams
@@ -204,6 +205,19 @@ async def main(args):
 
     print(f"\nDone. {tweet_count} tweets → {tweets_path}")
 
+    # display total tweets, maxdate, mindate
+    df = pd.read_json(tweets_path, lines=True)
+    df["createdAt"] = pd.to_datetime(df["createdAt"], format="%a %b %d %H:%M:%S %z %Y")
+
+    total_tweets = len(df)
+    maxdate = df["createdAt"].max().strftime("%Y-%m-%d")
+    mindate = df["createdAt"].min().strftime("%Y-%m-%d")
+    total_tweets, maxdate, mindate
+
+    print(
+        f"\nTotal tweets {run_id}: {total_tweets} tweets, Maxdate:  {maxdate}, Mindate: {mindate}"
+    )
+
 
 if __name__ == "__main__":
     parser = ArgumentParser()
@@ -237,7 +251,9 @@ if __name__ == "__main__":
     try:
         asyncio.run(main(args))
     except httpx.HTTPStatusError as e:
-        print(f"HTTP error {e.response.status_code}: {e.response.reason_phrase} — {e.request.url}")
+        print(
+            f"HTTP error {e.response.status_code}: {e.response.reason_phrase} — {e.request.url}"
+        )
     except FileNotFoundError as e:
         print(f"Error: {e}")
     except RuntimeError as e:
