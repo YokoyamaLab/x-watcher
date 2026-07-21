@@ -195,6 +195,11 @@ async def main(args):
                 code=response.code,
                 msg=response.msg,
                 tweet_count=len(response.data.tweets),
+                user_id=args.user_id,
+                include_replies=args.include_replies,
+                max_pages=args.max_pages,
+                until_date=args.until_date,
+                ignore_credit_check=args.ignore_credit_check,
             )
             pf.write(record.model_dump_json() + "\n")
             tf.flush()
