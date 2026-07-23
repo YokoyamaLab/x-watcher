@@ -4,14 +4,19 @@ import uuid
 from argparse import ArgumentParser
 from datetime import date, datetime
 from pathlib import Path
-from typing import AsyncGenerator, Optional
+from typing import Optional
 from urllib.parse import urljoin
 
 import httpx
 import pandas as pd
 from dotenv import load_dotenv
 
-from src.schema.api import MyInfo, PageRecord, Response, TweetTimelineParams
+from src.schema.api import (
+    MyInfo,
+    PageRecord,
+    TweetResponse,
+    TweetTimelineParams,
+)
 
 load_dotenv()
 
@@ -46,7 +51,7 @@ async def get_available_credits(api_key: str) -> int:
 
 async def fetch_page(
     client: httpx.AsyncClient, params: TweetTimelineParams
-) -> Response:
+) -> TweetResponse:
     delay = RETRY_BASE_DELAY
     for attempt in range(1, RETRY_MAX + 1):
         res = await client.get(
@@ -63,7 +68,7 @@ async def fetch_page(
             delay = min(delay * 2, RETRY_MAX_DELAY)
             continue
         res.raise_for_status()
-        return Response.model_validate(res.json())
+        return TweetResponse.model_validate(res.json())
 
 
 def get_last_page_record(tracker_path: Path) -> Optional[PageRecord]:
@@ -77,10 +82,10 @@ def get_last_page_record(tracker_path: Path) -> Optional[PageRecord]:
 
 
 async def write_record(
-    args, response: Response, tw_writer: Path, tr_writer: Path, **kwargs
+    args, response: TweetResponse, tw_writer: Path, tr_writer: Path, **kwargs
 ):
     async with WRITE_LOCK:
-        for tweet in response.data.tweets:
+        for tweet in response.tweets.tweets:
             tw_writer.write(tweet.model_dump_json() + "\n")
 
         record = PageRecord(
@@ -92,7 +97,7 @@ async def write_record(
             status=response.status,
             code=response.code,
             msg=response.msg,
-            tweet_count=len(response.data.tweets),
+            tweet_count=len(response.tweets.tweets),
             user_id=args.user_id,
             include_replies=args.include_replies,
             max_pages=args.max_pages,
@@ -153,13 +158,13 @@ async def main(args):
                 cursor_used = params.cursor
                 response = await fetch_page(client, params)
                 pages_fetched += 1
-                tweet_count += len(response.data.tweets)
+                tweet_count += len(response.tweets.tweets)
                 last_tweet_date = datetime.strptime(
-                    response.data.tweets[-1].createdAt, TWEET_DATE_FORMAT
+                    response.tweets.tweets[-1].createdAt, TWEET_DATE_FORMAT
                 ).date()
 
                 print(
-                    f"Page {page}: {len(response.data.tweets)} tweets."
+                    f"Page {page}: {len(response.tweets.tweets)} tweets."
                     f" Last date: {last_tweet_date}"
                 )
 
