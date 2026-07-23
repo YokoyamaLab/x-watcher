@@ -72,8 +72,8 @@ class Tweet(BaseModel):
     entities: dict
     quoted_tweet: Optional[Tweet]
     retweeted_tweet: Optional[Tweet]
-    isLimitedReply: bool
-    communityInfo: Optional[Any]
+    isLimitedReply: bool = False
+    communityInfo: Optional[Any] = None
     article: Optional[Any]
 
 
