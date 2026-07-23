@@ -16,6 +16,7 @@ from src.schema.api import MyInfo, PageRecord, Response, TweetTimelineParams
 load_dotenv()
 
 ENDPOINT = "/twitter/user/tweet_timeline"
+# ENDPOINT = "/advanced_search?queryType=Latest"
 MY_INFO_ENDPOINT = "/oapi/my/info"
 MAX_QPS = 200
 CREDITS_PER_TWEET = 15
@@ -27,6 +28,8 @@ TWEET_DATE_FORMAT = "%a %b %d %H:%M:%S %z %Y"
 RETRY_MAX = 5
 RETRY_BASE_DELAY = 3.0  # seconds
 RETRY_MAX_DELAY = 60.0  # seconds
+
+WRITE_LOCK = asyncio.Lock()
 
 
 async def fetch_my_info(client: httpx.AsyncClient) -> MyInfo:
@@ -63,49 +66,6 @@ async def fetch_page(
         return Response.model_validate(res.json())
 
 
-async def paginate(
-    params: TweetTimelineParams,
-    api_key: str,
-    start_page: int = 1,
-    max_pages: Optional[int] = None,
-    ignore_credit_check: bool = False,
-) -> AsyncGenerator[tuple[int, Optional[str], Response], None]:
-
-    async with httpx.AsyncClient(headers={"X-API-KEY": api_key}) as client:
-        my_info = await fetch_my_info(client)
-        remaining_credits = my_info.recharge_credits
-        await asyncio.sleep(1)
-
-        page = start_page
-        pages_fetched = 0
-        while True:
-            if not ignore_credit_check and remaining_credits < MIN_CREDITS_PER_REQUEST:
-                print(
-                    f"Insufficient credits: {remaining_credits} remaining, "
-                    f"minimum {MIN_CREDITS_PER_REQUEST} required per request."
-                )
-                return
-
-            cursor_used = params.cursor
-            response = await fetch_page(client, params)
-
-            page_cost = len(response.data.tweets) * CREDITS_PER_TWEET
-            remaining_credits -= page_cost
-            pages_fetched += 1
-
-            yield page, cursor_used, response
-
-            if not response.has_next_page:
-                break
-
-            if max_pages is not None and pages_fetched >= max_pages:
-                break
-
-            params = params.model_copy(update={"cursor": response.next_cursor})
-            page += 1
-            # await asyncio.sleep(delay)
-
-
 def get_last_page_record(tracker_path: Path) -> Optional[PageRecord]:
     last_record = None
     with tracker_path.open("r", encoding="utf-8") as f:
@@ -114,6 +74,35 @@ def get_last_page_record(tracker_path: Path) -> Optional[PageRecord]:
             if line:
                 last_record = PageRecord.model_validate_json(line)
     return last_record
+
+
+async def write_record(
+    args, response: Response, tw_writer: Path, tr_writer: Path, **kwargs
+):
+    async with WRITE_LOCK:
+        for tweet in response.data.tweets:
+            tw_writer.write(tweet.model_dump_json() + "\n")
+
+        record = PageRecord(
+            run_id=kwargs.get("run_id"),
+            page=kwargs.get("page"),
+            cursor=kwargs.get("cursor"),
+            next_cursor=response.next_cursor,
+            has_next_page=response.has_next_page,
+            status=response.status,
+            code=response.code,
+            msg=response.msg,
+            tweet_count=len(response.data.tweets),
+            user_id=args.user_id,
+            include_replies=args.include_replies,
+            max_pages=args.max_pages,
+            until_date=args.until_date,
+            ignore_credit_check=args.ignore_credit_check,
+        )
+        tr_writer.write(record.model_dump_json() + "\n")
+
+        tw_writer.flush()
+        tr_writer.flush()
 
 
 async def main(args):
@@ -149,65 +138,59 @@ async def main(args):
         tracker_path = run_dir / "tracker.jsonl"
         start_page = 1
         file_mode = "w"
-
-    if args.max_pages is not None:
-        estimated_cost = args.max_pages * MIN_CREDITS_PER_REQUEST
-        print(
-            f"Estimated cost: {estimated_cost} credits ({args.max_pages} pages"
-            "* {CREDITS_PER_TWEET} credits/tweet * {TWEETS_PER_PAGE} tweets/page)"
-        )
+        print(f"Running process with ID: {run_id}")
 
     tweet_count = 0
+    write_tasks = []
     with (
-        tweets_path.open(file_mode, encoding="utf-8") as tf,
-        tracker_path.open(file_mode, encoding="utf-8") as pf,
+        tweets_path.open(file_mode, encoding="utf-8") as tw,
+        tracker_path.open(file_mode, encoding="utf-8") as tr,
     ):
-        async for page, cursor_used, response in paginate(
-            params,
-            api_key,
-            start_page,
-            args.max_pages,
-            args.ignore_credit_check,
-        ):
-            print(
-                f"Page {page}: {len(response.data.tweets)} tweets (has_next={response.has_next_page})"
-            )
+        async with httpx.AsyncClient(headers={"X-API-KEY": api_key}) as client:
+            page = start_page
+            pages_fetched = 0
+            while True:
+                cursor_used = params.cursor
+                response = await fetch_page(client, params)
+                pages_fetched += 1
+                tweet_count += len(response.data.tweets)
+                last_tweet_date = datetime.strptime(
+                    response.data.tweets[-1].createdAt, TWEET_DATE_FORMAT
+                ).date()
 
-            reached_until = False
-            for tweet in response.data.tweets:
-                if args.until_date and not reached_until:
-                    tweet_date = datetime.strptime(
-                        tweet.createdAt, TWEET_DATE_FORMAT
-                    ).date()
-                    if tweet_date < args.until_date:
-                        reached_until = True
+                print(
+                    f"Page {page}: {len(response.data.tweets)} tweets."
+                    f" Last date: {last_tweet_date}"
+                )
 
-                tf.write(tweet.model_dump_json() + "\n")
-                tweet_count += 1
+                write_tasks.append(
+                    asyncio.create_task(
+                        write_record(
+                            args,
+                            response,
+                            tw,
+                            tr,
+                            run_id=run_id,
+                            page=page,
+                            cursor=cursor_used,
+                        )
+                    )
+                )
 
-            record = PageRecord(
-                run_id=run_id,
-                page=page,
-                cursor=cursor_used,
-                next_cursor=response.next_cursor,
-                has_next_page=response.has_next_page,
-                status=response.status,
-                code=response.code,
-                msg=response.msg,
-                tweet_count=len(response.data.tweets),
-                user_id=args.user_id,
-                include_replies=args.include_replies,
-                max_pages=args.max_pages,
-                until_date=args.until_date,
-                ignore_credit_check=args.ignore_credit_check,
-            )
-            pf.write(record.model_dump_json() + "\n")
-            tf.flush()
-            pf.flush()
+                if not response.has_next_page:
+                    break
 
-            if reached_until:
-                break
+                if args.max_pages is not None and pages_fetched >= args.max_pages:
+                    break
 
+                if args.until_date is not None:
+                    if last_tweet_date < args.until_date:
+                        break
+
+                params = params.model_copy(update={"cursor": response.next_cursor})
+                page += 1
+
+    await asyncio.gather(*write_tasks)
     print(f"\nDone. {tweet_count} tweets → {tweets_path}")
 
     # display total tweets, maxdate, mindate
