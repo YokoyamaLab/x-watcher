@@ -76,7 +76,9 @@ def get_last_page_record(tracker_path: Path) -> Optional[PageRecord]:
     return last_record
 
 
-async def write_record(response: Response, tw_writer: Path, tr_writer: Path, **kwargs):
+async def write_record(
+    args, response: Response, tw_writer: Path, tr_writer: Path, **kwargs
+):
     async with WRITE_LOCK:
         for tweet in response.data.tweets:
             tw_writer.write(tweet.model_dump_json() + "\n")
@@ -91,6 +93,11 @@ async def write_record(response: Response, tw_writer: Path, tr_writer: Path, **k
             code=response.code,
             msg=response.msg,
             tweet_count=len(response.data.tweets),
+            user_id=args.user_id,
+            include_replies=args.include_replies,
+            max_pages=args.max_pages,
+            until_date=args.until_date,
+            ignore_credit_check=args.ignore_credit_check,
         )
         tr_writer.write(record.model_dump_json() + "\n")
 
@@ -159,6 +166,7 @@ async def main(args):
                 write_tasks.append(
                     asyncio.create_task(
                         write_record(
+                            args,
                             response,
                             tw,
                             tr,
