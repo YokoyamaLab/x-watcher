@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from typing import Optional, List, Any
 
 
@@ -65,7 +65,7 @@ class Tweet(BaseModel):
     displayTextRange: List[int]
     inReplyToUserId: Optional[str]
     inReplyToUsername: Optional[str]
-    author: Author
+    author: Optional[Author]
     extendedEntities: dict
     card: Optional[Any]
     place: dict
@@ -75,6 +75,15 @@ class Tweet(BaseModel):
     isLimitedReply: bool = False
     communityInfo: Optional[Any] = None
     article: Optional[Any]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_empty_author(cls, v):
+        # Deeply nested quoted tweets (e.g. quoted_tweet.quoted_tweet) can come
+        # back with an empty author payload ({}) instead of omitting it.
+        if isinstance(v, dict) and not v.get("author"):
+            v["author"] = None
+        return v
 
 
 Tweet.model_rebuild()
