@@ -31,7 +31,9 @@ async def main(args):
         tweets_path.open(file_mode, encoding="utf-8") as tw,
         tracker_path.open(file_mode, encoding="utf-8") as tr,
     ):
-        async with httpx.AsyncClient(headers={"X-API-KEY": api_key}) as client:
+        async with httpx.AsyncClient(
+            headers={"X-API-KEY": api_key}, timeout=httpx.Timeout(30.0, connect=10.0)
+        ) as client:
             page = start_page
             pages_fetched = 0
             while True:

@@ -6,7 +6,7 @@ import httpx
 
 from src.schema.api import MyInfo, TweetResponse, TweetTimelineParams
 
-RETRY_MAX = 5
+RETRY_MAX = 10
 RETRY_BASE_DELAY = 3.0  # seconds
 RETRY_MAX_DELAY = 60.0  # seconds
 
@@ -16,10 +16,19 @@ async def fetch_page(
 ) -> TweetResponse:
     delay = RETRY_BASE_DELAY
     for attempt in range(1, RETRY_MAX + 1):
-        res = await client.get(
-            urljoin(os.getenv("BASE_URL"), endpoint),
-            params=params.model_dump(exclude_none=True),
-        )
+        try:
+            res = await client.get(
+                urljoin(os.getenv("BASE_URL"), endpoint),
+                params=params.model_dump(exclude_none=True),
+            )
+        except httpx.TransportError as e:
+            if attempt == RETRY_MAX:
+                raise RuntimeError(
+                    f"Request failed after {RETRY_MAX} retries: {e}"
+                ) from e
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, RETRY_MAX_DELAY)
+            continue
         if res.status_code == 429:
             if attempt == RETRY_MAX:
                 raise RuntimeError(f"Rate limited (429) after {RETRY_MAX} retries.")
