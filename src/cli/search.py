@@ -1,16 +1,14 @@
 import asyncio
 import os
 import re
-import shutil
-import uuid
 from argparse import ArgumentParser
 from datetime import datetime, timedelta
-from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
 from tqdm.asyncio import tqdm_asyncio
 
+from src.cli.merge import merge_runs
 from src.client import fetch_page
 from src.runner import setup_new_run
 from src.schema.api import TweetSearchParams
@@ -135,23 +133,9 @@ async def main(args):
 
     results = await tqdm_asyncio.gather(*tasks, desc="shards")
 
-    merged_dir = Path("output") / f"run_{uuid.uuid4()}"
-    merged_dir.mkdir(parents=True)
-    merged_tweets_path = merged_dir / "tweets.jsonl"
-    merged_tracker_path = merged_dir / "tracker.jsonl"
-
-    with merged_tweets_path.open("w", encoding="utf-8") as out:
-        for _, _, tweets_path in results:
-            out.write(tweets_path.read_text(encoding="utf-8"))
-
-    with merged_tracker_path.open("w", encoding="utf-8") as out:
-        for _, tracker_path, _ in results:
-            out.write(tracker_path.read_text(encoding="utf-8"))
-
-    for _, tracker_path, _ in results:
-        shutil.rmtree(tracker_path.parent)
-
-    print(f"\nMerged {len(results)} shards → {merged_tweets_path}")
+    run_dirs = [tracker_path.parent for _, tracker_path, _ in results]
+    merged_dir = merge_runs(run_dirs)
+    print(f"\nMerged {len(results)} shards → {merged_dir}")
 
 
 def build_params():
