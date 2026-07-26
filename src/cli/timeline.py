@@ -4,8 +4,8 @@ from argparse import ArgumentParser
 from datetime import date, datetime
 
 import httpx
-from dotenv import load_dotenv
 import pandas as pd
+from dotenv import load_dotenv
 
 from src.client import fetch_page
 from src.runner import setup_run
@@ -80,7 +80,7 @@ async def main(args):
 
                 params = params.model_copy(update={"cursor": response.next_cursor})
                 page += 1
-    
+
     await asyncio.gather(*write_tasks)
     print(f"\nDone. {tweet_count} tweets → {tweets_path}")
 
@@ -97,7 +97,7 @@ async def main(args):
     )
 
 
-if __name__ == "__main__":
+def build_params():
     parser = ArgumentParser()
     parser.add_argument("--user-id", required=True, help="Twitter user ID")
     parser.add_argument(
@@ -125,6 +125,12 @@ if __name__ == "__main__":
         default=False,
         help="Skip credit checks (useful when using bonus or trial credits)",
     )
+
+    return parser
+
+
+if __name__ == "__main__":
+    parser = build_params()
     args = parser.parse_args()
     try:
         asyncio.run(main(args))
