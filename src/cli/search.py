@@ -83,11 +83,12 @@ async def run_day(
                         response.tweets[-1].createdAt, TWEET_DATE_FORMAT
                     ).date()
 
-                    tqdm_asyncio.write(
-                        f"Run ID {run_id}."
-                        f" Page {page}: {len(response.tweets)} tweets."
-                        f" Last date: {last_tweet_date}"
-                    )
+                    if args.verbose:
+                        tqdm_asyncio.write(
+                            f"Run ID {run_id}."
+                            f" Page {page}: {len(response.tweets)} tweets."
+                            f" Last date: {last_tweet_date}"
+                        )
 
                     write_tasks.append(
                         asyncio.create_task(
@@ -162,6 +163,7 @@ def build_params():
     )
     parser.add_argument("--run-id", default=None, help="Resume previous run by its ID")
     parser.add_argument("--num-worker", type=int, default=5)
+    parser.add_argument("--verbose", action="store_true", default=False)
 
     return parser
 
