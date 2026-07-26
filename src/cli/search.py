@@ -1,13 +1,16 @@
 import asyncio
 import os
+import re
 from argparse import ArgumentParser
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import httpx
 from dotenv import load_dotenv
+from tqdm.asyncio import tqdm_asyncio
 
+from src.cli.merge import merge_runs
 from src.client import fetch_page
-from src.runner import setup_run
+from src.runner import setup_new_run
 from src.schema.api import TweetSearchParams
 from src.writer import write_record
 
@@ -17,71 +20,125 @@ ENDPOINT = "/twitter/tweet/advanced_search"
 TWEET_DATE_FORMAT = "%a %b %d %H:%M:%S %z %Y"
 
 
-async def main(args):
-    api_key = args.api_key or os.getenv("API_KEY")
-    params = TweetSearchParams(query=args.query, queryType=args.query_type)
+def parse_query_dates(query: str) -> tuple[int | None, int | None]:
+    since = re.search(r"since:(\d+)", query)
+    until = re.search(r"until:(\d+)", query)
+    return (
+        int(since.group(1)) if since else None,
+        int(until.group(1)) if until else None,
+    )
 
-    run_id, tracker_path, tweets_path, start_page, file_mode, cursor = setup_run(args)
-    if cursor:
-        params = params.model_copy(update={"cursor": cursor})
 
-    tweet_count = 0
-    write_tasks = []
-    with (
-        tweets_path.open(file_mode, encoding="utf-8") as tw,
-        tracker_path.open(file_mode, encoding="utf-8") as tr,
-    ):
-        async with httpx.AsyncClient(
-            headers={"X-API-KEY": api_key}, timeout=httpx.Timeout(30.0, connect=10.0)
-        ) as client:
-            page = start_page
-            pages_fetched = 0
-            while True:
-                cursor_used = params.cursor
-                response = await fetch_page(client, ENDPOINT, params)
-                if not response.tweets:
-                    break
-                
-                pages_fetched += 1
-                tweet_count += len(response.tweets)
-                last_tweet_date = datetime.strptime(
-                    response.tweets[-1].createdAt, TWEET_DATE_FORMAT
-                ).date()
+def make_date_shards(start_date: int, end_date: int):
+    dates = []
+    start_date = datetime.fromtimestamp(start_date)
+    end_date = datetime.fromtimestamp(end_date)
 
-                print(
-                    f"Page {page}: {len(response.tweets)} tweets."
-                    f" Last date: {last_tweet_date}"
-                )
+    curr = start_date
+    while curr < end_date:
+        nxt = curr + timedelta(days=1)
+        dates.append((int(curr.timestamp()), int(nxt.timestamp())))
+        curr = nxt
 
-                write_tasks.append(
-                    asyncio.create_task(
-                        write_record(
-                            args,
-                            response,
-                            tw,
-                            tr,
-                            run_id=run_id,
-                            page=page,
-                            cursor=cursor_used,
+    return dates
+
+
+def replace_query_dates(query: str, since: int, until: int) -> str:
+    query = re.sub(r"since:\d+", f"since:{since}", query)
+    query = re.sub(r"until:\d+", f"until:{until}", query)
+    return query
+
+
+async def run_day(
+    params: TweetSearchParams, api_key: str, args, semaphore: asyncio.Semaphore
+):
+    async with semaphore:
+        run_id, tracker_path, tweets_path, start_page, file_mode, _ = setup_new_run(
+            args
+        )
+
+        tweet_count = 0
+        write_tasks = []
+        with (
+            tweets_path.open(file_mode, encoding="utf-8") as tw,
+            tracker_path.open(file_mode, encoding="utf-8") as tr,
+        ):
+            async with httpx.AsyncClient(
+                headers={"X-API-KEY": api_key},
+                timeout=httpx.Timeout(30.0, connect=10.0),
+            ) as client:
+                page = start_page
+                pages_fetched = 0
+                while True:
+                    cursor_used = params.cursor
+                    response = await fetch_page(client, ENDPOINT, params)
+                    if not response.tweets:
+                        break
+
+                    pages_fetched += 1
+                    tweet_count += len(response.tweets)
+                    last_tweet_date = datetime.strptime(
+                        response.tweets[-1].createdAt, TWEET_DATE_FORMAT
+                    ).date()
+
+                    if args.verbose:
+                        tqdm_asyncio.write(
+                            f"Run ID {run_id}."
+                            f" Page {page}: {len(response.tweets)} tweets."
+                            f" Last date: {last_tweet_date}"
+                        )
+
+                    write_tasks.append(
+                        asyncio.create_task(
+                            write_record(
+                                args,
+                                response,
+                                tw,
+                                tr,
+                                run_id=run_id,
+                                page=page,
+                                cursor=cursor_used,
+                            )
                         )
                     )
-                )
 
-                if not response.has_next_page:
-                    break
+                    if not response.has_next_page:
+                        break
 
-                # if args.max_pages and pages_fetched >= args.max_pages:
-                #     break
+                    params = params.model_copy(update={"cursor": response.next_cursor})
+                    page += 1
 
-                # if args.until_date:
-                #     if last_tweet_date < args.until_date:
-                #         break
-
-                params = params.model_copy(update={"cursor": response.next_cursor})
-                page += 1
+        await asyncio.gather(*write_tasks)
+        return run_id, tracker_path, tweets_path
 
 
-if __name__ == "__main__":
+async def main(args):
+    api_key = args.api_key or os.getenv("API_KEY")
+    start_date, end_date = parse_query_dates(args.query)
+    dates = []
+    if start_date and end_date:
+        dates = make_date_shards(start_date, end_date)
+
+    if not dates:
+        params = TweetSearchParams(query=args.query, queryType=args.query_type)
+        await run_day(params, api_key, args, asyncio.Semaphore(1))
+        return
+
+    semaphore = asyncio.Semaphore(args.num_worker)
+    tasks = []
+    for s, u in dates:
+        query = replace_query_dates(args.query, s, u)
+        params = TweetSearchParams(query=query, queryType=args.query_type)
+        tasks.append(asyncio.create_task(run_day(params, api_key, args, semaphore)))
+
+    results = await tqdm_asyncio.gather(*tasks, desc="shards")
+
+    run_dirs = [tracker_path.parent for _, tracker_path, _ in results]
+    merged_dir = merge_runs(run_dirs)
+    print(f"\nMerged {len(results)} shards → {merged_dir}")
+
+
+def build_params():
     parser = ArgumentParser()
     parser.add_argument("--query", default=None)
     parser.add_argument("--query-type", default="Latest", choices=["Latest", "Top"])
@@ -89,7 +146,14 @@ if __name__ == "__main__":
         "--api-key", default=None, help="API key (overrides API_KEY env var)"
     )
     parser.add_argument("--run-id", default=None, help="Resume previous run by its ID")
+    parser.add_argument("--num-worker", type=int, default=5)
+    parser.add_argument("--verbose", action="store_true", default=False)
 
+    return parser
+
+
+if __name__ == "__main__":
+    parser = build_params()
     args = parser.parse_args()
 
     try:
